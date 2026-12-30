@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>In / Out register</title>
+<meta name="claude:search" content="An in and out time register, like an attendance or punch clock sheet. Press In or Out, confirm, and the date and time go into a three-column spreadsheet-style table that can be copied into Excel.">
+<style>
+:root{box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0);color-scheme:light;--bg:#eef2f0;--sheet:#fff;--ink:#15231d;--line:#b9c8c0;--head:#dfe9e4;--in:#107c41;--out:#b4451f;--on:#fff}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#101815;--sheet:#17221e;--ink:#e6efea;--line:#33453d;--head:#213029;--in:#3fbf7a;--out:#f08a62;--on:#08130e}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#101815;--sheet:#17221e;--ink:#e6efea;--line:#33453d;--head:#213029;--in:#3fbf7a;--out:#f08a62;--on:#08130e}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:34rem;margin:auto;padding:1.5rem 1rem}
+h1{font-size:1.4rem;margin:0 0 1rem}
+.punch{display:grid;grid-template-columns:1fr 1fr;gap:.75rem}
+button{font:inherit;font-weight:600;border:1px solid var(--line);border-radius:6px;background:var(--sheet);color:var(--ink);padding:.6rem 1rem;cursor:pointer}
+button:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+.punch button{font-size:2rem;padding:1.5rem;border:0;color:var(--on)}
+#in,.yes.in{background:var(--in)}#out,.yes.out{background:var(--out)}
+.yes{color:var(--on);border:0}
+button:disabled{opacity:.35;cursor:default}
+table{width:100%;border-collapse:collapse;background:var(--sheet);margin:1rem 0;font-variant-numeric:tabular-nums}
+th,td{border:1px solid var(--line);padding:.45rem .6rem;text-align:center;width:33.3%}
+th{background:var(--head)}
+dialog{border:1px solid var(--line);border-radius:8px;background:var(--sheet);color:var(--ink);max-width:20rem;width:90%}
+dialog div{display:flex;gap:.5rem;justify-content:flex-end}
+</style>
+</head>
+<body>
+<main>
+<h1>In / Out register</h1>
+<div class="punch"><button id="in">In</button><button id="out">Out</button></div>
+<p><button id="here">Set this spot as work</button> <button id="stop">Turn auto off</button><br><span id="geo" role="status">Auto in/out is off.</span></p>
+<table><thead><tr><th>Date</th><th>In</th><th>Out</th></tr></thead><tbody id="rows"></tbody></table>
+<button id="copy">Copy for Excel</button> <span id="msg" role="status"></span>
+</main>
+<dialog id="ask"><p id="q"></p><div><button id="no">Cancel</button><button id="yes">Confirm</button></div></dialog>
+<script>
+const $=id=>document.getElementById(id), KEY='inOutRegister';
+let rows=[], canSave=true;
+try{rows=JSON.parse(localStorage.getItem(KEY))||[]}catch(e){canSave=false}
+const p=n=>String(n).padStart(2,'0');
+const date=t=>{const d=new Date(t);return p(d.getDate())+'-'+p(d.getMonth()+1)+'-'+d.getFullYear()};
+const time=t=>{if(!t)return'';const d=new Date(t);return p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds())};
+// An entry stays open for 16 hours, so night shifts pair correctly and a forgotten Out doesn’t block the next In.
+const open=()=>{const r=rows[rows.length-1];return r&&r.in&&!r.out&&Date.now()-r.in<576e5?r:null};
+function draw(){
+  $('rows').innerHTML=rows.length?rows.slice().reverse().map(r=>`<tr><td>${date(r.in)}</td><td>${time(r.in)}</td><td>${time(r.out)}</td></tr>`).join(''):'<tr><td colspan="3">No entries yet. Press In to start.</td></tr>';
+  $('in').disabled=!!open(); $('out').disabled=!open();
+  if(!canSave)$('msg').textContent='Entries can’t be saved in this browser.';
+}
+let pending;
+function confirmPunch(type){
+  pending=type;
+  $('q').textContent='Record '+(type==='in'?'In':'Out')+' at '+time(Date.now())+'?';
+  $('yes').className='yes '+type;
+  $('ask').showModal();
+}
+$('in').onclick=()=>confirmPunch('in');
+$('out').onclick=()=>confirmPunch('out');
+$('no').onclick=()=>$('ask').close();
+function record(type){
+  const now=Date.now();
+  if(type==='in'){if(!open())rows.push({in:now,out:null})} else if(open())open().out=now;
+  if(canSave)try{localStorage.setItem(KEY,JSON.stringify(rows))}catch(e){canSave=false}
+  draw();
+}
+$('yes').onclick=()=>{$('ask').close();record(pending)};
+
+// Auto in/out: record only when you cross the boundary.
+const RADIUS=100, GEO='inOutPlace';
+let place=null, watch=null;
+try{place=JSON.parse(localStorage.getItem(GEO))}catch(e){}
+const savePlace=()=>{try{place?localStorage.setItem(GEO,JSON.stringify(place)):localStorage.removeItem(GEO)}catch(e){}};
+function metres(a,b){
+  const r=Math.PI/180, x=(b.lon-a.lon)*r*Math.cos((a.lat+b.lat)*r/2), y=(b.lat-a.lat)*r;
+  return Math.hypot(x,y)*6371000;
+}
+function start(){
+  if(!place||!navigator.geolocation)return;
+  if(watch!==null)navigator.geolocation.clearWatch(watch);
+  $('geo').textContent='Finding your location…';
+  watch=navigator.geolocation.watchPosition(({coords:c})=>{
+    if(c.accuracy>RADIUS){$('geo').textContent='Waiting for a better GPS signal.';return}
+    const d=metres(place,{lat:c.latitude,lon:c.longitude});
+    // The 30 m gap stops GPS jitter from toggling In and Out at the edge.
+    if(d<=RADIUS&&place.inside!==true){place.inside=true;savePlace();record('in')}
+    else if(d>RADIUS+30&&place.inside!==false){const was=place.inside;place.inside=false;savePlace();if(was)record('out')}
+    $('geo').textContent='Auto on: '+Math.round(d)+' m from work.';
+  },()=>{$('geo').textContent='Location unavailable. Allow location access and reload.'},{enableHighAccuracy:true});
+}
+$('here').onclick=()=>{
+  if(!navigator.geolocation){$('geo').textContent='This browser has no location support.';return}
+  navigator.geolocation.getCurrentPosition(({coords:c})=>{
+    if(c.accuracy>RADIUS){$('geo').textContent='GPS signal is weak. Try again near a window or outside.';return}
+    place={lat:c.latitude,lon:c.longitude,inside:null};savePlace();start();
+  },()=>{$('geo').textContent='Location unavailable. Allow location access.'},{enableHighAccuracy:true});
+};
+$('stop').onclick=()=>{
+  if(watch!==null)navigator.geolocation.clearWatch(watch);
+  watch=null;place=null;savePlace();$('geo').textContent='Auto in/out is off.';
+};
+$('copy').onclick=async()=>{
+  const text=['Date\tIn\tOut',...rows.map(r=>[date(r.in),time(r.in),time(r.out)].join('\t'))].join('\n');
+  try{await navigator.clipboard.writeText(text);$('msg').textContent='Copied. Paste into Excel.'}
+  catch(e){$('msg').textContent='Copy was blocked. Select the table and copy it.'}
+};
+draw(); start(); setInterval(draw,60000);
+</script>
+</body>
+</html>
